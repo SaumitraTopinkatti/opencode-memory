@@ -315,7 +315,12 @@ const MemoryPlugin: Plugin = async (input) => {
 			});
 			const created = unwrap<{ id?: string }>(
 				await client.session.create({
-					body: { parentID: sid, title: "[memory] checkpoint" },
+					body: {
+						parentID: sid,
+						// Third-party notification plugins surface the child session's
+						// title in OS notifications, so keep it self-explanatory.
+						title: "[memory] auto-consolidation (background)",
+					},
 				}),
 				"session.create",
 			);
