@@ -2,12 +2,28 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { memoryRoot } from "./scope.ts";
 
+export type ConsolStatus = "idle" | "running" | "done" | "error";
+
 export type SessionState = {
 	auto: boolean;
 	/** Last message id the judge has seen (cursor). */
 	checkpoint: string | null;
 	lastGate: number;
 	lastIdle: number;
+	/** Bumped on every consolidation transition — the TUI's finish signal. */
+	consolSeq: number;
+	consolStatus: ConsolStatus;
+	/** Short note for error/skip reporting in the TUI. */
+	consolNote?: string;
+};
+
+const DEFAULT_STATE: SessionState = {
+	auto: false,
+	checkpoint: null,
+	lastGate: 0,
+	lastIdle: 0,
+	consolSeq: 0,
+	consolStatus: "idle",
 };
 
 type StateFile = { sessions: Record<string, SessionState> };
@@ -35,14 +51,8 @@ function writeAll(s: StateFile): void {
 
 export function getSession(sessionID: string): SessionState {
 	const all = readAll();
-	return (
-		all.sessions[sessionID] ?? {
-			auto: false,
-			checkpoint: null,
-			lastGate: 0,
-			lastIdle: 0,
-		}
-	);
+	const cur = all.sessions[sessionID];
+	return cur ? { ...DEFAULT_STATE, ...cur } : { ...DEFAULT_STATE };
 }
 
 export function setSession(
@@ -50,12 +60,7 @@ export function setSession(
 	patch: Partial<SessionState>,
 ): SessionState {
 	const all = readAll();
-	const cur = all.sessions[sessionID] ?? {
-		auto: false,
-		checkpoint: null,
-		lastGate: 0,
-		lastIdle: 0,
-	};
+	const cur = { ...DEFAULT_STATE, ...all.sessions[sessionID] };
 	const next = { ...cur, ...patch };
 	all.sessions[sessionID] = next;
 	// Bound growth: keep newest 500 sessions by lastGate.

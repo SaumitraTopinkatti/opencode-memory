@@ -1,13 +1,18 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
 import type { TuiPluginApi, TuiPluginModule } from "@opencode-ai/plugin/tui";
 import { getConfig } from "./lib/config.ts";
 import {
 	buildPanelLine,
-	needsTick,
+	type Consolidation,
+	consolNext,
 	type Phase,
 	shortLabel,
 } from "./lib/panel.ts";
+import { workspaceDir } from "./lib/scope.ts";
 import { getSession, setSession } from "./lib/state.ts";
 import { listMemories } from "./lib/store.ts";
+import { tuiTrace } from "./lib/tui-debug.ts";
 
 function currentSessionID(api: TuiPluginApi): string | undefined {
 	const route = api.route.current;
@@ -18,10 +23,11 @@ function currentSessionID(api: TuiPluginApi): string | undefined {
 
 function applyAuto(api: TuiPluginApi, sessionID: string, on: boolean): void {
 	setSession(sessionID, { auto: on });
+	const cfg = getConfig();
 	api.ui.toast({
 		variant: "success",
 		message: on
-			? "Auto-memory ON: checkpoint nudge after idle + 3 new user turns."
+			? `Auto-memory ON: idle ${Math.round(cfg.debounceMs / 1000)}s → auto-consolidation.`
 			: "Auto-memory OFF.",
 	});
 }
@@ -89,8 +95,44 @@ type CountCache = { at: number; dir: string; count: number };
  * session.next.tool.called → writing, .success/.failed → saved/failed.
  */
 function registerMemoryPanel(api: TuiPluginApi): void {
+	tuiTrace("panel-enter");
 	const active = new Map<string, Phase>();
+	const consol = new Map<string, Consolidation>();
+	const consolSeen = new Map<string, string>();
 	const countCache: CountCache = { at: 0, dir: "", count: 0 };
+
+	const wsDir = (): string | undefined => {
+		try {
+			const s = api.state as unknown as {
+				path?: { directory?: unknown; worktree?: unknown };
+			};
+			const directory =
+				typeof s.path?.directory === "string" ? s.path.directory : undefined;
+			const worktree =
+				typeof s.path?.worktree === "string" ? s.path.worktree : undefined;
+			return workspaceDir(directory, worktree).dir;
+		} catch {
+			return undefined;
+		}
+	};
+
+	const snapWorkspace = (): Record<string, string> => {
+		const out: Record<string, string> = {};
+		try {
+			const dir = wsDir();
+			if (!dir) return out;
+			for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".md"))) {
+				try {
+					out[f] = fs.readFileSync(path.join(dir, f), "utf8");
+				} catch {
+					/* skip */
+				}
+			}
+		} catch {
+			/* best-effort */
+		}
+		return out;
+	};
 
 	const stateDir = (): string | undefined => {
 		try {
@@ -137,6 +179,15 @@ function registerMemoryPanel(api: TuiPluginApi): void {
 			}
 		}
 		const cfg = getConfig();
+		// Consolidation state is published by the server in the shared state
+		// file (consolSeq/consolStatus): the parent session emits no idle event
+		// when the background writer finishes, so polling is the finish signal.
+		const consolidation: Consolidation = consolNext(
+			consol.get(sessionID ?? "") ?? { kind: "idle" },
+			now,
+			{ type: "tick" },
+		);
+		consol.set(sessionID ?? "", consolidation);
 		return buildPanelLine({
 			active,
 			sessionID,
@@ -152,14 +203,106 @@ function registerMemoryPanel(api: TuiPluginApi): void {
 				debounceMs: cfg.debounceMs,
 				cooldownMs: cfg.cooldownMs,
 			},
+			consolidation,
 		});
 	};
 
-	const render = () => {
+	// Notifications replace the panel (the host never re-renders slot
+	// content on timers — verified by trace). The 500ms interval is the only
+	// reliable clock: it polls the shared state file for consolidation
+	// transitions published by the server plugin.
+	let lastTraced = "";
+
+	/** Returns a toast for a server-published consolidation transition. */
+	const syncConsolidation = (
+		sid: string,
+	): {
+		variant: "info" | "success" | "error";
+		message: string;
+		duration?: number;
+	} | null => {
+		const st = getSession(sid);
+		// Status changes without a seq bump (running → done/error), so the
+		// identity is the pair — comparing the seq alone hid every finish.
+		const key = `${st.consolSeq}:${st.consolStatus}`;
+		const seen = consolSeen.get(sid);
+		if (seen === key) return null;
+		consolSeen.set(sid, key);
+		// First observation of a session: record it, never replay past toasts
+		// (a TUI restart would otherwise announce an old consolidation).
+		if (seen === undefined) return null;
+		const now = Date.now();
+		if (st.consolStatus === "running") {
+			consol.set(
+				sid,
+				consolNext({ kind: "idle" }, now, {
+					type: "nudge",
+					snapshot: snapWorkspace(),
+				}),
+			);
+			tuiTrace("consol-start", st.consolSeq);
+			return {
+				variant: "info",
+				message: "Consolidating memories…",
+				// Typical run is ~20s; toasts cannot be dismissed, so keep the
+				// stale spinner short-lived rather than 120s.
+				duration: 45_000,
+			};
+		}
+		if (st.consolStatus === "done") {
+			const prev = consol.get(sid) ?? { kind: "idle" as const };
+			let message = "Memory updated";
+			if (prev.kind === "consolidating") {
+				const next = consolNext(prev, now, {
+					type: "idle",
+					snapshot: snapWorkspace(),
+				});
+				consol.set(sid, next);
+				if (next.kind === "done") {
+					message =
+						next.added + next.removed > 0
+							? `Memory updated: +${next.added}/-${next.removed}`
+							: "Memory check: no changes";
+				}
+			} else {
+				consol.set(sid, { kind: "idle" });
+			}
+			tuiTrace("consol-done-toast", message);
+			return { variant: "success", message, duration: 15_000 };
+		}
+		if (st.consolStatus === "error") {
+			consol.set(sid, { kind: "idle" });
+			const note = st.consolNote ? `: ${st.consolNote}` : "";
+			tuiTrace("consol-error-toast", note);
+			return {
+				variant: "error",
+				message: `Memory update failed${note}`,
+				duration: 20_000,
+			};
+		}
+		return null;
+	};
+
+	const pushLine = () => {
 		try {
-			api.renderer.requestRender();
+			const sid = currentSessionID(api);
+			if (sid) {
+				const toast = syncConsolidation(sid);
+				if (toast) {
+					try {
+						api.ui.toast(toast);
+					} catch {
+						/* toast unavailable */
+					}
+				}
+			}
+			const line = lineForSession(sid);
+			if (line !== lastTraced) {
+				lastTraced = line;
+				tuiTrace("panel-push", line);
+			}
 		} catch {
-			/* host gone */
+			/* never break the host */
 		}
 	};
 
@@ -185,7 +328,14 @@ function registerMemoryPanel(api: TuiPluginApi): void {
 						),
 						startedAt: Date.now(),
 					});
-					render();
+					tuiTrace("tool-called", p.tool);
+					const cc = consol.get(p.sessionID);
+					if (cc?.kind === "consolidating")
+						consol.set(
+							p.sessionID,
+							consolNext(cc, Date.now(), { type: "activity" }),
+						);
+					pushLine();
 				} catch {
 					/* never break the host */
 				}
@@ -211,7 +361,7 @@ function registerMemoryPanel(api: TuiPluginApi): void {
 					} catch {
 						/* toast unavailable */
 					}
-					render();
+					pushLine();
 				} catch {
 					/* never break the host */
 				}
@@ -237,56 +387,33 @@ function registerMemoryPanel(api: TuiPluginApi): void {
 					} catch {
 						/* toast unavailable */
 					}
-					render();
+					pushLine();
 				} catch {
 					/* never break the host */
 				}
 			}),
 		);
+		// session.idle is intentionally not used: the parent session does not
+		// emit idle again once the background writer child finishes.
 	} catch {
 		/* event bus unavailable — panel still shows idle summary */
 	}
 
-	let lastLine = "";
-	const timer = setInterval(() => {
-		try {
-			const now = Date.now();
-			if (needsTick(active, now)) {
-				lastLine = "";
-				render();
-				return;
-			}
-			const sid = currentSessionID(api);
-			if (!sid || !getSession(sid).auto) return;
-			const line = lineForSession(sid);
-			if (line !== lastLine) {
-				lastLine = line;
-				render();
-			}
-		} catch {
-			/* never break the host */
-		}
-	}, 150);
+	// Notifications replace the panel (the host never re-renders slot
+	// content on timers — verified by trace). The 500ms interval keeps
+	// nudge/consolidation detection moving; toasts fire on transitions.
+	const timer = setInterval(pushLine, 500);
 	if (
 		typeof (timer as unknown as { unref?: () => void }).unref === "function"
 	) {
 		(timer as unknown as { unref: () => void }).unref();
 	}
 
-	try {
-		api.slots.register({
-			order: 900,
-			slots: {
-				sidebar_content: () => (
-					<box paddingLeft={1} paddingRight={1}>
-						<text>{lineForSession(currentSessionID(api))}</text>
-					</box>
-				),
-			},
-		});
-	} catch {
-		/* slots unavailable — command still works */
-	}
+	// No sidebar slot: the host mounts slot content once and never refreshes
+	// it, so a live panel is impossible. Toasts (proven channel) carry the
+	// same states instead. See memory file 2026-10-22 for the full story.
+	tuiTrace("panel-removed-toast-mode");
+	pushLine();
 
 	api.lifecycle.onDispose(() => {
 		clearInterval(timer);
@@ -303,6 +430,7 @@ function registerMemoryPanel(api: TuiPluginApi): void {
 const plugin: TuiPluginModule & { id: string } = {
 	id: "memory-auto.command",
 	async tui(api) {
+		tuiTrace("tui-enter");
 		registerToggleCommand(api);
 		registerMemoryPanel(api);
 	},

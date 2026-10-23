@@ -37,15 +37,26 @@ export function lineFor(opts: {
 	count: number;
 	now: number;
 	countdown?: string | null;
+	consolidation?: Consolidation;
 }): string {
 	const head = "🧠 memory";
-	const { phase, auto, count, now: t, countdown } = opts;
+	const { phase, auto, count, now: t, countdown, consolidation } = opts;
 	if (phase.kind === "writing") {
 		const frame = FRAMES[Math.floor(t / 120) % FRAMES.length];
 		return `${head} ${frame} ${phase.label}…`;
 	}
 	if (phase.kind === "saved") return `${head} ✓ ${phase.label}`;
 	if (phase.kind === "failed") return `${head} ✗ ${phase.label}`;
+	if (consolidation?.kind === "consolidating") {
+		const frame = FRAMES[Math.floor(t / 120) % FRAMES.length];
+		return `${head} ${frame} consolidating… · ${count} files`;
+	}
+	if (consolidation?.kind === "done") {
+		const { added, removed } = consolidation;
+		return added + removed === 0
+			? `${head} ✓ no changes · ${count} files`
+			: `${head} ✓ +${added}/-${removed} · ${count} files`;
+	}
 	if (auto && countdown) return `${head} · ${countdown} · ${count} files`;
 	if (auto && autoReady(opts))
 		return `${head} · checkpoint ready · ${count} files`;
@@ -135,6 +146,7 @@ export function buildPanelLine(opts: {
 	lastIdle: number;
 	count: number;
 	thresholds?: { minTurns?: number; debounceMs?: number; cooldownMs?: number };
+	consolidation?: Consolidation;
 }): string {
 	const phase = phaseFor(opts.active, opts.sessionID, opts.now);
 	let countdown: string | null | undefined;
@@ -153,5 +165,85 @@ export function buildPanelLine(opts: {
 		count: opts.count,
 		now: opts.now,
 		countdown,
+		consolidation: opts.consolidation,
 	});
+}
+
+export const CONSOL_DONE_MS = 10_000;
+export const CONSOL_TIMEOUT_MS = 180_000;
+
+export type Consolidation =
+	| { kind: "idle" }
+	| {
+			kind: "consolidating";
+			startedAt: number;
+			snapshot: Record<string, string>;
+			lastActivity: number;
+	  }
+	| { kind: "done"; added: number; removed: number; at: number };
+
+/** Multiset line diff summed over all files. */
+export function diffSnapshots(
+	before: Record<string, string>,
+	after: Record<string, string>,
+): { added: number; removed: number } {
+	const count = (text: string): Map<string, number> => {
+		const m = new Map<string, number>();
+		for (const line of text.split("\n")) {
+			const t = line.trim();
+			if (!t) continue;
+			m.set(t, (m.get(t) ?? 0) + 1);
+		}
+		return m;
+	};
+	let added = 0;
+	let removed = 0;
+	for (const name of new Set([...Object.keys(before), ...Object.keys(after)])) {
+		const b = count(before[name] ?? "");
+		const a = count(after[name] ?? "");
+		for (const [line, n] of a) added += Math.max(0, n - (b.get(line) ?? 0));
+		for (const [line, n] of b) removed += Math.max(0, n - (a.get(line) ?? 0));
+	}
+	return { added, removed };
+}
+
+/** Next consolidation state. Pure — the tsx feeds it events. */
+export function consolNext(
+	state: Consolidation,
+	now: number,
+	event:
+		| { type: "nudge"; snapshot: Record<string, string> }
+		| { type: "activity" }
+		| { type: "idle"; snapshot: Record<string, string> }
+		| { type: "tick" },
+): Consolidation {
+	switch (event.type) {
+		case "nudge":
+			return {
+				kind: "consolidating",
+				startedAt: now,
+				snapshot: event.snapshot,
+				lastActivity: now,
+			};
+		case "activity":
+			if (state.kind !== "consolidating") return state;
+			return { ...state, lastActivity: now };
+		case "idle":
+			if (state.kind !== "consolidating") return state;
+			// Agent turn ended → consolidation finished, diff it.
+			// (Timeout expiry is handled by "tick".)
+			{
+				const d = diffSnapshots(state.snapshot, event.snapshot);
+				return { kind: "done", added: d.added, removed: d.removed, at: now };
+			}
+		case "tick":
+			if (state.kind === "done" && now - state.at > CONSOL_DONE_MS)
+				return { kind: "idle" };
+			if (
+				state.kind === "consolidating" &&
+				now - state.startedAt > CONSOL_TIMEOUT_MS
+			)
+				return { kind: "idle" };
+			return state;
+	}
 }

@@ -29,15 +29,29 @@ export function assertUsableScope(canonical: string): void {
 	}
 }
 
+/**
+ * Hosts report `worktree: "/"` for sessions that are not inside a git repo
+ * (verified in opencode: directory "C:\Users\x" + worktree "/"). Roots are
+ * unusable scopes anyway, so treat them as absent and fall back to directory.
+ */
+function usablePath(p: string | undefined): string | undefined {
+	const v = p?.trim();
+	if (!v) return undefined;
+	const norm = v.replace(/\\/g, "/");
+	if (norm === "/" || /^[a-zA-Z]:\/?$/.test(norm)) return undefined;
+	return v;
+}
+
 /** Scope key: git worktree root when inside a repo, else working directory. */
 export function scopePath(
 	directory: string | undefined,
 	worktree: string | undefined,
 ): string {
-	const raw = (worktree?.trim() || directory?.trim() || process.cwd()).replace(
-		/\\/g,
-		"/",
-	);
+	const raw = (
+		usablePath(worktree) ??
+		usablePath(directory) ??
+		process.cwd()
+	).replace(/\\/g, "/");
 	let resolved: string;
 	try {
 		resolved = fs.realpathSync(path.resolve(raw)).replace(/\\/g, "/");
