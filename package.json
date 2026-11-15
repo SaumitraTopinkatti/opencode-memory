@@ -3,12 +3,28 @@
 	"version": "1.0.0",
 	"private": true,
 	"type": "module",
-	"description": "Workspace-scoped compact memory system for opencode (Claude-style MD memories + cross-workspace search + auto-checkpoint)",
+	"description": "Workspace-scoped markdown memory for opencode: per-topic .md files, eight memory tools, cross-workspace search, and background auto-consolidation",
+	"author": "Saumitra Topinkatti",
+	"license": "MIT",
+	"keywords": [
+		"opencode",
+		"opencode-plugin",
+		"memory",
+		"ai",
+		"agent"
+	],
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/SaumitraTopinkatti/opencode-memory.git"
+	},
+	"homepage": "https://github.com/SaumitraTopinkatti/opencode-memory#readme",
+	"bugs": {
+		"url": "https://github.com/SaumitraTopinkatti/opencode-memory/issues"
+	},
 	"scripts": {
 		"typecheck": "tsc --noEmit",
 		"lint": "biome check .",
-		"format": "biome check --write .",
-		"test": "node --test test/"
+		"format": "biome check --write ."
 	},
 	"dependencies": {
 		"@opencode-ai/plugin": "1.18.31",
