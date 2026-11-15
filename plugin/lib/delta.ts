@@ -87,6 +87,30 @@ export function buildDelta(
 	return { text: out, userTurns, lastId, truncated };
 }
 
+/**
+ * True when the checkpoint cursor still exists in history. A null cursor
+ * (never consolidated) counts as present — buildDelta replays from start.
+ * False means history was replaced since the last consolidation
+ * (compaction drops pre-compaction message ids), so a re-delta would
+ * re-consolidate already-persisted content.
+ */
+export function checkpointInHistory(
+	messages: ChatMessage[],
+	sinceId: string | null,
+): boolean {
+	if (!sinceId) return true;
+	return messages.some((m) => idOf(m) === sinceId);
+}
+
+/** Newest message id in history (mirrors buildDelta's lastId tracking). */
+export function lastMessageId(messages: ChatMessage[]): string | null {
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const id = idOf(messages[i]);
+		if (id) return id;
+	}
+	return null;
+}
+
 /** Free gate: no LLM. Returns reason when blocked so callers can log it. */
 export function gateCheck(opts: {
 	userTurns: number;

@@ -1,5 +1,5 @@
 /**
- * opencode-memory: workspace-scoped compact memory (Claude-style MD files).
+ * opencode-memory: workspace-scoped compact memory (markdown files with frontmatter).
  *
  * Scope: git worktree root when in a repo, else cwd. Storage root defaults to
  * %LOCALAPPDATA%/opencode-memory (win) or $XDG_DATA_HOME/opencode-memory,
@@ -10,7 +10,13 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { type Plugin, tool } from "@opencode-ai/plugin";
 import { getConfig } from "./lib/config.ts";
-import { buildDelta, type ChatMessage, gateCheck } from "./lib/delta.ts";
+import {
+	buildDelta,
+	type ChatMessage,
+	checkpointInHistory,
+	gateCheck,
+	lastMessageId,
+} from "./lib/delta.ts";
 import { parseFile } from "./lib/frontmatter.ts";
 import {
 	knownWorkspaces,
@@ -249,6 +255,20 @@ const MemoryPlugin: Plugin = async (input) => {
 				);
 			} catch (err) {
 				tuiTrace("consol-fetch-fail", String(err));
+				return;
+			}
+			// History was replaced (compaction) since the last consolidation:
+			// the checkpoint cursor is gone, so a re-delta would re-consolidate
+			// already-persisted content at full writer cost. Fast-forward the
+			// cursor to the newest message and skip — nothing new to persist.
+			if (st.checkpoint && !checkpointInHistory(messages, st.checkpoint)) {
+				const latest = lastMessageId(messages);
+				tuiTrace("consol-skip-compacted", {
+					sid,
+					checkpoint: st.checkpoint,
+					latest,
+				});
+				if (latest) setSession(sid, { checkpoint: latest });
 				return;
 			}
 			const delta = buildDelta(messages, st.checkpoint);
@@ -707,7 +727,21 @@ const MemoryPlugin: Plugin = async (input) => {
 			}
 		},
 
-		"experimental.session.compacting": async (_hookInput, output) => {
+		"experimental.session.compacting": async (hookInput, output) => {
+			// A pending debounce timer would fire mid/post-compaction against
+			// stale pre-compaction spans — cancel it. The next idle re-arms the
+			// gate on post-compaction history, and the fast-forward above skips
+			// re-consolidating already-persisted content.
+			try {
+				const hi = hookInput as { sessionID?: string };
+				const sid = hi?.sessionID;
+				if (sid && spawnTokens.has(sid)) {
+					spawnTokens.set(sid, (spawnTokens.get(sid) ?? 0) + 1);
+					tuiTrace("consol-compact-cancel", { sid });
+				}
+			} catch {
+				/* best-effort */
+			}
 			// Force-checkpoint note: durable facts already live in memories; don't duplicate chat.
 			try {
 				const { directory, worktree } = fallback;
