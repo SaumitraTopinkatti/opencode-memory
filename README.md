@@ -28,6 +28,7 @@ Workspace-scoped markdown memory for [opencode](https://opencode.ai): compact pe
    }
    ```
    Verified on opencode 1.19.5 — the eight `memory_*` tools register.
+   The plugin's `config` hook also grants `memory_*` to agents that use the deny-by-default permission layout (`permission: { "*": deny }` with no memory rules of their own), because opencode hides denied tools from the model entirely. Agents that list any `memory_*` rule are left untouched, so explicit per-agent allow/ask/deny/subset choices win. Legacy `tools: { memory_*: false }` entries are flipped on too. No manual agent frontmatter edits are needed.
 3. Optional TUI integration: for auto-checkpoint toasts and the palette toggle, add the repo directory (not the file) to `~/.config/opencode/tui.json` under its `"plugin"` array:
    ```jsonc
    {
