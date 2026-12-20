@@ -26,6 +26,7 @@ import {
 } from "./lib/scope.ts";
 import { searchIndex } from "./lib/search.ts";
 import { getSession, setSession } from "./lib/state.ts";
+import { applyMemoryAccess } from "./lib/tools.ts";
 
 tuiTrace("server-load", { v: "1.0.1-trace" });
 
@@ -624,6 +625,13 @@ const MemoryPlugin: Plugin = async (input) => {
 
 	return {
 		tool: tools,
+
+		// Grant memory_* to deny-by-default agents so a fresh install works
+		// without hand-editing agent frontmatter (a denied tool is hidden
+		// from the model entirely; a plugin cannot approve it).
+		config: async (cfg) => {
+			applyMemoryAccess(cfg);
+		},
 
 		event: async ({ event }) => {
 			// Proven hook: record idle + spawn the background writer when due.
