@@ -1,6 +1,6 @@
 {
 	"name": "opencode-memory",
-	"version": "1.0.0",
+	"version": "2.0.0",
 	"private": true,
 	"type": "module",
 	"description": "Workspace-scoped markdown memory for opencode: per-topic .md files, eight memory tools, cross-workspace search, and background auto-consolidation",
@@ -27,12 +27,13 @@
 		"format": "biome check --write ."
 	},
 	"dependencies": {
-		"@opencode-ai/plugin": "1.18.31",
-		"@opentui/core": "^0.6.6",
-		"@opentui/solid": "^0.6.6",
-		"solid-js": "1.9.12"
+		"@opencode/plugin": "2.7.0",
+		"@opentui/core": "^0.9.18",
+		"@opentui/solid": "^0.9.18",
+		"solid-js": "^1.9.17"
 	},
 	"exports": {
+		".": "./plugin/memory.ts",
 		"./server": "./plugin/memory.ts",
 		"./tui": "./plugin/memory-command.tsx"
 	},

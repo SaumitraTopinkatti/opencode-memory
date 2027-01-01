@@ -1,7 +1,13 @@
 export type ChatMessage = {
 	id?: string;
-	info?: { role?: string; id?: string };
-	parts?: { type?: string; text?: string; tool?: string; input?: unknown }[];
+	type?: string;
+	text?: string;
+	content?: {
+		type?: string;
+		text?: string;
+		name?: string;
+		state?: { input?: unknown };
+	}[];
 };
 
 export type Delta = {
@@ -16,15 +22,16 @@ const MAX_CHARS = 8000;
 const PER_MSG = 2000;
 
 function roleOf(m: ChatMessage): string {
-	return (m.info?.role ?? (m as { role?: string }).role ?? "").toLowerCase();
+	return (m.type ?? "").toLowerCase();
 }
 
 function idOf(m: ChatMessage): string | null {
-	return m.info?.id ?? m.id ?? null;
+	return m.id ?? null;
 }
 
 function textOf(m: ChatMessage): string {
-	return (m.parts ?? [])
+	if (typeof m.text === "string") return m.text.trim();
+	return (m.content ?? [])
 		.filter((p) => p?.type === "text" && typeof p.text === "string")
 		.map((p) => (p.text as string).trim())
 		.filter(Boolean)
@@ -32,13 +39,14 @@ function textOf(m: ChatMessage): string {
 }
 
 function toolSummary(m: ChatMessage): string | undefined {
-	const t = (m.parts ?? []).find((p) => p?.tool);
-	if (!t?.tool) return undefined;
+	const t = (m.content ?? []).find((p) => p?.type === "tool" && p.name);
+	if (!t?.name) return undefined;
+	const raw = t.state?.input;
 	const input =
-		typeof t.input === "object"
-			? JSON.stringify(t.input).slice(0, 200)
-			: String(t.input ?? "");
-	return `TOOL ${t.tool}: ${input}`;
+		typeof raw === "object" && raw !== null
+			? JSON.stringify(raw).slice(0, 200)
+			: String(raw ?? "");
+	return `TOOL ${t.name}: ${input}`;
 }
 
 /**
